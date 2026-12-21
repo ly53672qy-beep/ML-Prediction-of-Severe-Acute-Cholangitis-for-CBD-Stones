@@ -4,6 +4,7 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>Severe Acute Cholangitis Risk Calculator</title>
+    <link rel="icon" href="data:," />
     <meta
       name="description"
       content="XGBoost calculator for severe acute cholangitis risk."
@@ -244,6 +245,59 @@
         color: #fff;
       }
 
+      .notice {
+        border-top: 1px solid var(--line);
+        background: #f7f8fa;
+        color: #4a535c;
+        padding: 16px 20px;
+        text-align: center;
+        font-size: 14px;
+        line-height: 1.5;
+      }
+
+      .notice strong {
+        display: block;
+        color: var(--ink);
+        font-size: 16px;
+      }
+
+      details {
+        margin: 10px auto 0;
+        max-width: 760px;
+      }
+
+      summary {
+        color: var(--green);
+        cursor: pointer;
+        font-weight: bold;
+      }
+
+      details p {
+        text-align: left;
+      }
+
+      .field-name, .value {
+        overflow-wrap: anywhere;
+      }
+
+      .inputs-head {
+        flex-wrap: wrap;
+      }
+
+      .calculate:disabled {
+        opacity: .65;
+        cursor: wait;
+      }
+
+      .status {
+        font-size: 14px;
+        color: var(--muted);
+      }
+
+      .status:not(:empty) {
+        margin-top: 10px;
+      }
+
       @media (min-width: 760px) {
         .top-inner {
           grid-template-columns: 1fr 380px;
@@ -274,6 +328,7 @@
               <span id="thresholdLabel">Threshold 5.0%</span>
               <span>100%</span>
             </div>
+            <div class="status" id="status">Loading model…</div>
           </section>
         </div>
       </section>
@@ -281,15 +336,26 @@
       <section class="content">
         <section class="inputs">
           <div class="inputs-head">
-            <h2>Inputs</h2>
+            <h2>Inputs <small class="status" id="exampleLabel">(Figure 7 example)</small></h2>
             <div class="button-row">
-              <button class="calculate" type="button" id="calculateButton">Calculate</button>
+              <button class="calculate" type="button" id="calculateButton" disabled>Calculate</button>
               <button class="reset" type="button" id="resetButton">Reset</button>
             </div>
           </div>
           <div class="fields" id="fields"></div>
         </section>
       </section>
+      <footer class="notice">
+        <strong>Intended use – Research and education in risk stratification only</strong>
+        Do not use this result alone to make a diagnosis or treatment decision.
+        Clinical use requires local recalibration and prospective validation.
+        <details>
+          <summary>Study population and model interpretation</summary>
+          <p>The study included patients with acute cholangitis related to common bile duct stones who had a complete assessment, no TG18 Grade III disease and no effective biliary decompression during the first 24 hours after admission. The model estimates progression to Grade III after hour 24 and before discharge.</p>
+          <p>Use laboratory values and temperature measured closest to hour 24 within the first 24 hours. Reset restores the example from Figure 7.</p>
+          <p>The weighted XGBoost model can overestimate risk, particularly at higher scores. Values outside the development cohort’s 1st and 99th percentiles are capped at those limits. The model compares the unrounded score with a cutoff of 5.01% (displayed as 5.0%).</p>
+        </details>
+      </footer>
     </main>
 
     <script>
@@ -297,14 +363,15 @@
       let xgboostModel = null;
 
       const fields = [
-        { key: "tbil", label: "Total bilirubin", unit: "umol/L", step: 1, defaultValue: 45 },
-        { key: "plr", label: "Platelet-to-lymphocyte ratio", unit: "", step: 1, defaultValue: 180 },
-        { key: "d_dimer", label: "D-dimer", unit: "mg/L", step: 0.01, defaultValue: 0.8 },
-        { key: "albumin", label: "Albumin", unit: "g/L", step: 0.1, defaultValue: 38 },
-        { key: "sex", label: "Sex", unit: "", step: 1, defaultValue: 1 },
-        { key: "pt_inr", label: "PT-INR", unit: "", step: 0.01, defaultValue: 1.05 },
-        { key: "temperature", label: "Temperature", unit: "deg C", step: 0.1, defaultValue: 37.1 },
-        { key: "cbd_diameter", label: "Common bile duct diameter", unit: "mm", step: 0.1, defaultValue: 10 },
+        // Range checks precede clipping to the fitted development-cohort percentiles.
+        { key: "tbil", label: "Total bilirubin", unit: "µmol/L", digits: 0, defaultValue: 65, min: 0, max: 800, clip: [3, 388.58] },
+        { key: "plr", label: "Platelet-to-lymphocyte ratio", unit: "", digits: 0, defaultValue: 210, min: 10, max: 3000, clip: [48.576, 1217.108] },
+        { key: "d_dimer", label: "D-dimer", unit: "mg/L", digits: 2, defaultValue: 1.2, min: 0.01, max: 30, clip: [0.05, 5.4552] },
+        { key: "albumin", label: "Albumin", unit: "g/L", digits: 2, defaultValue: 35, min: 15, max: 60, clip: [26.248, 48.328] },
+        { key: "sex", label: "Sex", unit: "", defaultValue: 1 },
+        { key: "pt_inr", label: "PT-INR", unit: "", digits: 2, defaultValue: 1.05, min: 0.6, max: 10, clip: [0.8524, 1.3476] },
+        { key: "temperature", label: "Temperature", unit: "°C", digits: 2, defaultValue: 37.8, min: 35, max: 42, clip: [36.4, 37.876] },
+        { key: "cbd_diameter", label: "Common bile duct diameter", unit: "mm", digits: 2, defaultValue: 13, min: 2, max: 40, clip: [3, 24.76] },
       ];
 
       const getDefaultValues = () =>
@@ -321,33 +388,32 @@
 
       const formatNumber = (value, digits = 2) =>
         new Intl.NumberFormat("en-US", {
-          maximumFractionDigits: digits,
+          maximumFractionDigits: 8,
           minimumFractionDigits: digits,
         }).format(value);
 
-      const sigmoid = (value) => 1 / (1 + Math.exp(-value));
+      const sigmoid = (value) => Math.fround(1 / Math.fround(1 + Math.fround(Math.exp(-value))));
 
       function treeValue(node, values, model) {
-        if (typeof node.leaf === "number") return node.leaf;
-        if (!node.children || !node.split || typeof node.split_condition !== "number") return 0;
+        if (typeof node.leaf === "number") return Math.fround(node.leaf);
 
         const featureIndex = /^f\d+$/.test(node.split) ? Number(node.split.slice(1)) : -1;
         const featureKey = featureIndex >= 0 ? model.features[featureIndex] : node.split;
-        const rawValue = values[featureKey] ?? model.fill_values?.[featureKey];
-        const nextNodeId =
-          typeof rawValue !== "number" || Number.isNaN(rawValue)
-            ? node.missing
-            : rawValue < node.split_condition
-              ? node.yes
-              : node.no;
+        // XGBoost stores both the feature and split threshold as float32.
+        const nextNodeId = values[featureKey] < Math.fround(node.split_condition) ? node.yes : node.no;
         const child = node.children.find((item) => item.nodeid === nextNodeId);
-        return child ? treeValue(child, values, model) : 0;
+        return treeValue(child, values, model);
       }
 
       function predictXGBoost(values, model) {
-        const margin =
-          model.base_margin +
-          model.trees.reduce((sum, tree) => sum + treeValue(tree, values, model), 0);
+        const prepared = { sex: values.sex };
+        for (const { key, clip } of fields) {
+          if (clip) prepared[key] = Math.fround(Math.max(clip[0], Math.min(clip[1], values[key])));
+        }
+        let margin = Math.fround(model.base_margin);
+        for (const tree of model.trees) {
+          margin = Math.fround(margin + treeValue(tree, prepared, model));
+        }
         return sigmoid(margin);
       }
 
@@ -356,7 +422,7 @@
         root.innerHTML = "";
 
         fields.forEach((field) => {
-          const item = document.createElement("label");
+          const item = document.createElement(field.key === "sex" ? "div" : "label");
           item.className = "field";
           item.innerHTML = `
             <span class="field-top">
@@ -368,6 +434,8 @@
           if (field.key === "sex") {
             const segmented = document.createElement("span");
             segmented.className = "segmented";
+            segmented.setAttribute("role", "group");
+            segmented.setAttribute("aria-label", "Sex");
             segmented.innerHTML = `
               <button type="button" data-sex="0">Female</button>
               <button type="button" data-sex="1">Male</button>
@@ -375,7 +443,7 @@
             segmented.querySelectorAll("button").forEach((button) => {
               button.addEventListener("click", () => {
                 inputValues.sex = Number(button.dataset.sex);
-                renderInputs();
+                invalidateResult();
               });
             });
             item.appendChild(segmented);
@@ -383,12 +451,12 @@
             const row = document.createElement("span");
             row.className = "control-row";
             row.innerHTML = `
-              <input aria-label="${field.label} numeric value" type="number" step="${field.step}" value="${inputValues[field.key]}" />
+              <input aria-label="${field.label} ${field.unit}" type="number" inputmode="decimal" required min="${field.min}" max="${field.max}" step="any" value="${inputValues[field.key]}" />
             `;
             row.querySelectorAll("input").forEach((input) => {
               input.addEventListener("input", () => {
-                inputValues[field.key] = Number(input.value);
-                renderInputs();
+                inputValues[field.key] = input.valueAsNumber;
+                invalidateResult();
               });
             });
             item.appendChild(row);
@@ -399,6 +467,8 @@
       }
 
       function renderInputs() {
+        document.getElementById("exampleLabel").hidden =
+          !fields.every(field => inputValues[field.key] === field.defaultValue);
         fields.forEach((field) => {
           const valueNode = document.getElementById(`value-${field.key}`);
           const value = inputValues[field.key];
@@ -407,66 +477,84 @@
               ? value === 1
                 ? "Male"
                 : "Female"
-              : `${formatNumber(value, field.step < 1 ? 2 : 0)} ${field.unit}`.trim();
+              : `${Number.isFinite(value) ? formatNumber(value, field.digits) : "—"} ${field.unit}`.trim();
 
           const fieldNode = valueNode.closest(".field");
           if (field.key === "sex") {
             fieldNode.querySelectorAll("button").forEach((button) => {
               button.classList.toggle("active", Number(button.dataset.sex) === value);
-            });
-          } else {
-            fieldNode.querySelectorAll("input").forEach((input) => {
-              input.value = value;
+              button.setAttribute("aria-pressed", String(Number(button.dataset.sex) === value));
             });
           }
         });
       }
 
       function renderRisk() {
-        const probability = xgboostModel ? predictXGBoost(calculatedValues, xgboostModel) : null;
+        const probability = xgboostModel && calculatedValues ? predictXGBoost(calculatedValues, xgboostModel) : null;
         const threshold = xgboostModel?.threshold ?? XGBOOST_THRESHOLD;
         const highRisk = probability !== null && probability >= threshold;
 
         document.getElementById("probability").textContent =
           probability === null ? "--" : formatPercent(probability);
         document.getElementById("riskBar").style.width =
-          `${probability === null ? 5 : Math.min(100, Math.max(2, probability * 100))}%`;
+          `${probability === null ? 0 : probability * 100}%`;
         document.getElementById("riskBar").style.background = highRisk ? "#b34b3d" : "#2f7c68";
         document.getElementById("thresholdLabel").textContent = `Threshold ${formatPercent(threshold)}`;
         document.getElementById("riskBadge").innerHTML =
           probability === null
             ? ""
             : `<span class="badge ${highRisk ? "high" : ""}">${highRisk ? "High risk" : "Lower risk"}</span>`;
+        if (xgboostModel) {
+          document.getElementById("status").textContent = probability === null
+            ? "Complete all inputs and select Calculate."
+            : formatPercent(probability) === formatPercent(threshold)
+              ? "Classification uses the unrounded score and a 5.01% cutoff."
+              : "";
+        }
       }
 
-      function update() {
+      function invalidateResult() {
+        calculatedValues = null;
         renderInputs();
         renderRisk();
       }
 
       document.getElementById("calculateButton").addEventListener("click", () => {
+        for (const input of document.querySelectorAll("#fields input")) {
+          if (!input.reportValidity()) return;
+        }
         calculatedValues = { ...inputValues };
         renderRisk();
+        if (window.innerWidth < 760) document.querySelector(".result").scrollIntoView();
       });
 
       document.getElementById("resetButton").addEventListener("click", () => {
         inputValues = getDefaultValues();
         calculatedValues = getDefaultValues();
-        update();
+        renderFields();
+        renderInputs();
+        renderRisk();
       });
 
       renderFields();
-      update();
+      renderInputs();
+      renderRisk();
 
       fetch("xgboost-web-model.json")
         .then((response) => (response.ok ? response.json() : null))
         .then((model) => {
+          if (model?.trees?.length !== 400 || model.threshold !== XGBOOST_THRESHOLD ||
+              model.features.join() !== fields.map(field => field.key).join()) {
+            throw new Error("Unexpected model version");
+          }
           xgboostModel = model;
-          update();
+          renderRisk();
+          document.getElementById("calculateButton").disabled = false;
         })
         .catch(() => {
           xgboostModel = null;
-          update();
+          renderRisk();
+          document.getElementById("status").textContent = "Model unavailable. Reload the page to try again.";
         });
     </script>
   </body>
